@@ -76,17 +76,73 @@ jobs:
       - name: Archive snapshot
         if: steps.snapshot.outputs.changed == 'true'
         run: zip -qr resource-pack.zip resource-pack
+      - name: Build incremental package
+        id: delta
+        if: steps.snapshot.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          # 增量包相对"当前线上最新一版"生成。客户端本地 catalog.json 的 SHA-256
+          # 正好等于这里的 PREV_SHA 时才会使用它，否则自动回退整包。
+          PREV_SHA=$(jq -er '.catalog_sha256 | select(type == "string" and test("^[0-9a-f]{64}$"))' current-resource-manifest.json 2>/dev/null || true)
+          PREV_URL=$(jq -er '.archive_url | select(type == "string")' current-resource-manifest.json 2>/dev/null || true)
+          if [[ -z "$PREV_SHA" || -z "$PREV_URL" ]]; then
+            echo 'Latest release has no content fingerprint; publishing without an incremental package.'
+            echo 'built=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          curl --fail --location --silent --show-error "$PREV_URL" --output previous-resource-pack.zip
+          rm -rf previous-pack && mkdir -p previous-pack
+          unzip -q previous-resource-pack.zip -d previous-pack
+          PREV_CATALOG=$(find previous-pack -maxdepth 2 -name catalog.json -print -quit)
+          if [[ -z "$PREV_CATALOG" ]]; then
+            echo 'Previous package has no catalog.json; refusing to build an incremental package.' >&2
+            exit 1
+          fi
+          PREV_ROOT=$(dirname "$PREV_CATALOG")
+          ACTUAL_SHA=$(sha256sum "$PREV_ROOT/catalog.json" | cut -d' ' -f1)
+          if [[ "$ACTUAL_SHA" != "$PREV_SHA" ]]; then
+            echo "Previous package fingerprint mismatch: manifest=${PREV_SHA} actual=${ACTUAL_SHA}" >&2
+            exit 1
+          fi
+          DELTA_NAME="resource-pack-delta-from-${PREV_SHA:0:8}.zip"
+          node scripts/build-delta.mjs "$PREV_ROOT" resource-pack "$DELTA_NAME" | tee delta-output.json
+          if [[ -f "$DELTA_NAME" ]]; then
+            echo "name=${DELTA_NAME}" >> "$GITHUB_OUTPUT"
+            echo "from=${PREV_SHA}" >> "$GITHUB_OUTPUT"
+            echo 'built=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'built=false' >> "$GITHUB_OUTPUT"
+          fi
+          rm -rf previous-pack previous-resource-pack.zip
       - name: Generate manifest
         if: steps.snapshot.outputs.changed == 'true'
         run: |
+          set -euo pipefail
           sha256sum resource-pack.zip > resource-pack.sha256
           SIZE=$(stat -c%s resource-pack.zip)
           HASH=$(cut -d' ' -f1 resource-pack.sha256)
           RELEASE_TAG='${{ steps.snapshot.outputs.release_tag }}'
           URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/resource-pack.zip"
           CATALOG_SHA='${{ steps.snapshot.outputs.catalog_sha256 }}'
-          jq -n --arg url "$URL" --arg sha "$HASH" --arg catalog_sha "$CATALOG_SHA" --argjson size "$SIZE" '{schema:1, archive_url:$url, archive_sha256:$sha, archive_size:$size, catalog_sha256:$catalog_sha}' > resource-manifest.json
-      - uses: softprops/action-gh-release@v2
+          if [[ '${{ steps.delta.outputs.built }}' == 'true' ]]; then
+            DELTA_NAME='${{ steps.delta.outputs.name }}'
+            DELTA_FROM='${{ steps.delta.outputs.from }}'
+            DELTA_SHA=$(sha256sum "$DELTA_NAME" | cut -d' ' -f1)
+            DELTA_SIZE=$(stat -c%s "$DELTA_NAME")
+            DELTA_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${DELTA_NAME}"
+            jq -n --arg url "$URL" --arg sha "$HASH" --argjson size "$SIZE" \
+              --arg catalog_sha "$CATALOG_SHA" \
+              --arg delta_from "$DELTA_FROM" --arg delta_url "$DELTA_URL" \
+              --arg delta_sha "$DELTA_SHA" --argjson delta_size "$DELTA_SIZE" \
+              '{schema:1, archive_url:$url, archive_sha256:$sha, archive_size:$size, catalog_sha256:$catalog_sha,
+                deltas:[{from:$delta_from, url:$delta_url, sha256:$delta_sha, size:$delta_size}]}' > resource-manifest.json
+          else
+            # 没有可用的增量包时只写整包字段；旧客户端也一直只读这几个字段。
+            jq -n --arg url "$URL" --arg sha "$HASH" --argjson size "$SIZE" --arg catalog_sha "$CATALOG_SHA" \
+              '{schema:1, archive_url:$url, archive_sha256:$sha, archive_size:$size, catalog_sha256:$catalog_sha}' > resource-manifest.json
+          fi
+      - name: Publish snapshot
+        uses: softprops/action-gh-release@v2
         if: steps.snapshot.outputs.changed == 'true'
         with:
           tag_name: ${{ steps.snapshot.outputs.release_tag }}
@@ -97,3 +153,9 @@ jobs:
             resource-pack.zip
             resource-manifest.json
             resource-pack.sha256
+      - name: Publish incremental package
+        uses: softprops/action-gh-release@v2
+        if: steps.delta.outputs.built == 'true'
+        with:
+          tag_name: ${{ steps.snapshot.outputs.release_tag }}
+          files: ${{ steps.delta.outputs.name }}

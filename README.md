@@ -4,6 +4,14 @@
 
 资源 Release tag 使用 `resources-YYYY.MM.DD-<catalog_sha256 前 8 位>`。日期按 UTC 生成，内容哈希确保同一天的多次真实资源更新仍有唯一、可追溯的发布地址；无变化的定时检查不会影响发布编号。
 
+## 增量包
+
+每次发版会额外生成 `resource-pack-delta-from-<上一版 catalog_sha256 前 8 位>.zip`，只包含相对线上最新一版新增或变化的素材，以及新的 `catalog.json`。典型版本只新增 2 个角色和 2 把专武，增量包在 0.5MB 量级，而整包约 19MB。
+
+`resource-manifest.json` 因此增加两个可选字段：`catalog_sha256`（当前 `catalog.json` 的 SHA-256）和 `deltas`（`from`/`url`/`sha256`/`size` 列表）。客户端本地 `catalog.json` 的 SHA-256 命中 `from` 时只下载增量包，未命中或增量校验失败时回退整包，旧客户端忽略这两个字段继续整包下载。删除的素材不进增量包，客户端按新 `catalog.json` 读取，遗留文件不再被引用。若变化的素材超过整包体积的一半，构建会跳过增量包，只发布整包。
+
+本地验证增量构建：`node --test scripts/build-delta.test.mjs`；`node scripts/build-delta.mjs <上一版解包目录> resource-pack <输出.zip>`。
+
 ## 角色与专武
 
 首次上线顺序维护在 `data/role-release-order.json`，按新到旧排列，`release_order` 从 0 开始，数值越小展示越靠前。复刻不改变首次上线顺序。构建校验 ID、中文名及重复项；未登记的新角色不写入排序字段，由客户端置于末尾。nanoka 目录按资源 ID 排列，不能用目录位置或资源 ID 推断上线顺序。

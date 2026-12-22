@@ -43,7 +43,8 @@ React/Tauri 界面、资源安装、缓存迁移和 nanoka 回退属于同级 `w
 - `resource-pack/catalog.json`：上游版本、`assets_sha256`、`resources`、`icons`、`portraits`、`missing_assets`；
 - `resource-pack/icons/<resource_id>.webp`：角色和武器图标；
 - `resource-pack/portraits/<resource_id>.webp`：角色立绘；
-- `resource-manifest.json`：`schema`、`archive_url`、`archive_sha256`、`archive_size`、`catalog_sha256`。
+- `resource-manifest.json`：`schema`、`archive_url`、`archive_sha256`、`archive_size`、`catalog_sha256`；
+- `resource-pack-delta-from-<前 8 位>.zip` 与 manifest 的可选 `deltas` / `catalog_sha256`：客户端按本地 `catalog.json` 指纹命中 `from` 时走增量，命中不了或校验失败时回退整包。
 
 字段含义和目录名属于跨仓库协议：
 
